@@ -179,3 +179,46 @@ pub fn translated_byte_buffer(token: usize, ptr: *const u8, len: usize) -> Vec<&
     }
     v
 }
+
+/// Fallible version of [`translated_byte_buffer`].
+///
+/// Returns `None` if any page in `[ptr, ptr + len)` is not mapped, so callers
+/// such as `sys_trace` can report an error instead of panicking in the kernel.
+/// When `require_write` is set, pages that are mapped but not writable are
+/// rejected as well.
+pub fn translated_byte_buffer_checked(
+    token: usize,
+    ptr: *const u8,
+    len: usize,
+    require_write: bool,
+) -> Option<Vec<&'static mut [u8]>> {
+    let page_table = PageTable::from_token(token);
+    let end = (ptr as usize).checked_add(len)?;
+    let mut start = ptr as usize;
+    let mut v = Vec::new();
+    while start < end {
+        let start_va = VirtAddr::from(start);
+        let mut vpn = start_va.floor();
+        let pte = page_table.translate(vpn)?;
+        if !pte.readable() || (require_write && !pte.writable()) {
+            return None;
+        }
+        let ppn = pte.ppn();
+        vpn.step();
+        let mut end_va: VirtAddr = vpn.into();
+        end_va = end_va.min(VirtAddr::from(end));
+        let next = end_va.into();
+        // guard against a zero-advance step, which would loop forever and grow
+        // the returned Vec until the kernel heap is exhausted
+        if next <= start {
+            return None;
+        }
+        if end_va.page_offset() == 0 {
+            v.push(&mut ppn.get_bytes_array()[start_va.page_offset()..]);
+        } else {
+            v.push(&mut ppn.get_bytes_array()[start_va.page_offset()..end_va.page_offset()]);
+        }
+        start = next;
+    }
+    Some(v)
+}

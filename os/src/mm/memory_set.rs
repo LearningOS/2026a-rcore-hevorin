@@ -262,6 +262,76 @@ impl MemorySet {
             false
         }
     }
+
+    /// Find the map area that fully contains `[start, end)`.
+    ///
+    /// `start` and `end` must be page aligned. Only an exact match of the whole
+    /// requested range inside a single area is accepted, which is what `munmap`
+    /// needs: a partial page or a range crossing two areas must be rejected.
+    fn find_area_containing(&self, start: VirtAddr, end: VirtAddr) -> Option<usize> {
+        let (start_vpn, end_vpn) = (start.floor(), end.ceil());
+        self.areas.iter().position(|area| {
+            area.vpn_range.get_start() <= start_vpn && end_vpn <= area.vpn_range.get_end()
+        })
+    }
+
+    /// Whether `[start_va, end_va)` overlaps any existing map area.
+    fn overlaps(&self, start_va: VirtAddr, end_va: VirtAddr) -> bool {
+        let (start_vpn, end_vpn) = (start_va.floor(), end_va.ceil());
+        self.areas.iter().any(|area| {
+            start_vpn < area.vpn_range.get_end() && area.vpn_range.get_start() < end_vpn
+        })
+    }
+
+    /// Map a new user area `[start_va, end_va)` with the given permission.
+    ///
+    /// `start_va` must be page aligned; `end_va` is rounded up to a page
+    /// boundary, so callers may pass a length that is not a multiple of the page
+    /// size (the covering pages are mapped in full).
+    ///
+    /// Returns `false` when the range is invalid (start not aligned, empty, or
+    /// overflowing) or when it overlaps an area that is already mapped.
+    pub fn map_user_area(
+        &mut self,
+        start_va: VirtAddr,
+        end_va: VirtAddr,
+        permission: MapPermission,
+    ) -> bool {
+        if !start_va.aligned() || start_va >= end_va {
+            return false;
+        }
+        if self.overlaps(start_va, end_va) {
+            return false;
+        }
+        self.push(
+            MapArea::new(start_va, end_va, MapType::Framed, permission),
+            None,
+        );
+        true
+    }
+
+    /// Unmap the user area that exactly starts at `start_va` and ends at `end_va`.
+    ///
+    /// Returns `false` when no single area matches the requested page range
+    /// exactly; partial or misaligned requests are rejected so that a caller
+    /// cannot silently release pages it did not own.
+    pub fn unmap_user_area(&mut self, start_va: VirtAddr, end_va: VirtAddr) -> bool {
+        if !start_va.aligned() || !end_va.aligned() || start_va >= end_va {
+            return false;
+        }
+        let Some(idx) = self.find_area_containing(start_va, end_va) else {
+            return false;
+        };
+        let area = &self.areas[idx];
+        // require an exact boundary match, not merely containment
+        if area.vpn_range.get_start() != start_va.floor()
+            || area.vpn_range.get_end() != end_va.ceil()
+        {
+            return false;
+        }
+        self.areas.remove(idx).unmap(&mut self.page_table);
+        true
+    }
 }
 /// map area structure, controls a contiguous piece of virtual memory
 pub struct MapArea {
