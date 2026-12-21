@@ -29,6 +29,16 @@ static USER_STACK: [UserStack; MAX_APP_NUM] = [UserStack {
     data: [0; USER_STACK_SIZE],
 }; MAX_APP_NUM];
 
+/// The address range `[lower, upper)` occupied by the static user stack pool.
+///
+/// Only the addresses are taken (`addr_of!` never creates a reference), which
+/// keeps the check usable from syscall context without touching the contents.
+pub fn user_stack_range() -> (usize, usize) {
+    let lower = core::ptr::addr_of!(USER_STACK) as usize;
+    let len = core::mem::size_of::<[UserStack; MAX_APP_NUM]>();
+    (lower, lower + len)
+}
+
 impl KernelStack {
     fn get_sp(&self) -> usize {
         self.data.as_ptr() as usize + KERNEL_STACK_SIZE
