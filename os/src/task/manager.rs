@@ -22,8 +22,27 @@ impl TaskManager {
         self.ready_queue.push_back(task);
     }
     /// Take a process out of the ready queue
+    /// Take the task with the smallest stride out of the ready queue.
+    ///
+    /// Stride scheduling: a task gets `BIG_STRIDE / priority` added to its
+    /// stride each time it consumes a time slice, so a higher priority
+    /// accumulates less and is picked more often, without starving others.
     pub fn fetch(&mut self) -> Option<Arc<TaskControlBlock>> {
-        self.ready_queue.pop_front()
+        let (idx, _) = self
+            .ready_queue
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, task)| task.get_stride())?;
+        let task = self.ready_queue.remove(idx)?;
+        task.add_stride();
+        Some(task)
+    }
+}
+
+/// `Default` for `TaskManager`, an empty ready queue.
+impl Default for TaskManager {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -1,9 +1,9 @@
 //! Types related to task management & Functions for completely changing TCB
 use super::TaskContext;
 use super::{kstack_alloc, pid_alloc, KernelStack, PidHandle};
-use crate::config::TRAP_CONTEXT_BASE;
+use crate::config::{DEFAULT_PRIORITY, MAX_SYSCALL_NUM, TRAP_CONTEXT_BASE};
 use crate::fs::{File, Stdin, Stdout};
-use crate::mm::{MemorySet, PhysPageNum, VirtAddr, KERNEL_SPACE};
+use crate::mm::{MapPermission, MemorySet, PhysPageNum, VirtAddr, KERNEL_SPACE};
 use crate::sync::UPSafeCell;
 use crate::trap::{trap_handler, TrapContext};
 use alloc::sync::{Arc, Weak};
@@ -71,6 +71,17 @@ pub struct TaskControlBlockInner {
 
     /// Program break
     pub program_brk: usize,
+
+    /// Per-task table recording how many times each syscall was requested,
+    /// indexed by syscall id.
+    pub syscall_times: [u32; MAX_SYSCALL_NUM],
+
+    /// Priority of the task, used by the stride scheduler.
+    pub priority: usize,
+
+    /// Stride accumulated so far: the smaller it is, the more the task
+    /// deserves the CPU. A tick adds `BIG_STRIDE / priority` to it.
+    pub stride: usize,
 }
 
 impl TaskControlBlockInner {
@@ -135,6 +146,9 @@ impl TaskControlBlock {
                     ],
                     heap_bottom: user_sp,
                     program_brk: user_sp,
+                    syscall_times: [0; MAX_SYSCALL_NUM],
+                    priority: DEFAULT_PRIORITY,
+                    stride: 0,
                 })
             },
         };
@@ -216,6 +230,9 @@ impl TaskControlBlock {
                     fd_table: new_fd_table,
                     heap_bottom: parent_inner.heap_bottom,
                     program_brk: parent_inner.program_brk,
+                    syscall_times: [0; MAX_SYSCALL_NUM],
+                    priority: parent_inner.priority,
+                    stride: 0,
                 })
             },
         });
@@ -260,6 +277,124 @@ impl TaskControlBlock {
         } else {
             None
         }
+    }
+
+    /// Record one more invocation of the syscall `syscall_id`.
+    pub fn record_syscall(&self, syscall_id: usize) {
+        let mut inner = self.inner_exclusive_access();
+        if syscall_id < MAX_SYSCALL_NUM {
+            inner.syscall_times[syscall_id] += 1;
+        }
+    }
+
+    /// How many times this task has requested the syscall `syscall_id`.
+    pub fn syscall_count(&self, syscall_id: usize) -> usize {
+        let inner = self.inner_exclusive_access();
+        if syscall_id < MAX_SYSCALL_NUM {
+            inner.syscall_times[syscall_id] as usize
+        } else {
+            0
+        }
+    }
+
+    /// Map a new user memory area, returning whether it succeeded.
+    pub fn mmap(&self, start: usize, len: usize, permission: MapPermission) -> bool {
+        let Some(end) = start.checked_add(len) else {
+            return false;
+        };
+        self.inner_exclusive_access()
+            .memory_set
+            .map_user_area(VirtAddr(start), VirtAddr(end), permission)
+    }
+
+    /// Unmap a user memory area, returning whether it succeeded.
+    pub fn munmap(&self, start: usize, len: usize) -> bool {
+        let Some(end) = start.checked_add(len) else {
+            return false;
+        };
+        self.inner_exclusive_access()
+            .memory_set
+            .unmap_user_area(VirtAddr(start), VirtAddr(end))
+    }
+
+    /// Set the priority of this task; `None` when `prio` is out of range.
+    pub fn set_priority(&self, prio: isize) -> Option<usize> {
+        if prio < crate::config::MIN_PRIORITY {
+            return None;
+        }
+        let mut inner = self.inner_exclusive_access();
+        inner.priority = prio as usize;
+        Some(prio as usize)
+    }
+
+    /// Current priority of this task.
+    pub fn get_priority(&self) -> usize {
+        self.inner_exclusive_access().priority
+    }
+
+    /// Current stride value of this task.
+    pub fn get_stride(&self) -> usize {
+        self.inner_exclusive_access().stride
+    }
+
+    /// Advance the stride of this task after it consumed one time slice.
+    pub fn add_stride(&self) {
+        let pass = crate::config::BIG_STRIDE / self.get_priority();
+        self.inner_exclusive_access().stride += pass;
+    }
+}
+
+/// Build a completely new process from an ELF image, which is what `spawn` needs:
+/// a fresh address space with no inheritance from the caller.
+impl TaskControlBlock {
+    /// Create a runnable task from `elf_data` with its own address space.
+    pub fn from_elf_new(elf_data: &[u8]) -> Arc<Self> {
+        let (memory_set, user_sp, entry_point) = MemorySet::from_elf(elf_data);
+        let trap_cx_ppn = memory_set
+            .translate(VirtAddr::from(TRAP_CONTEXT_BASE).into())
+            .unwrap()
+            .ppn();
+        let pid_handle = pid_alloc();
+        let kernel_stack = kstack_alloc();
+        let kernel_stack_top = kernel_stack.get_top();
+        let task_control_block = Arc::new(TaskControlBlock {
+            pid: pid_handle,
+            kernel_stack,
+            inner: unsafe {
+                UPSafeCell::new(TaskControlBlockInner {
+                    trap_cx_ppn,
+                    base_size: user_sp,
+                    task_cx: TaskContext::goto_trap_return(kernel_stack_top),
+                    task_status: TaskStatus::Ready,
+                    memory_set,
+                    parent: None,
+                    children: Vec::new(),
+                    exit_code: 0,
+                    fd_table: vec![
+                        // 0 -> stdin
+                        Some(Arc::new(Stdin)),
+                        // 1 -> stdout
+                        Some(Arc::new(Stdout)),
+                        // 2 -> stderr
+                        Some(Arc::new(Stdout)),
+                    ],
+                    heap_bottom: user_sp,
+                    program_brk: user_sp,
+                    syscall_times: [0; MAX_SYSCALL_NUM],
+                    priority: DEFAULT_PRIORITY,
+                    stride: 0,
+                })
+            },
+        });
+        let trap_cx = task_control_block.inner_exclusive_access().get_trap_cx();
+        *trap_cx = TrapContext::app_init_context(
+            entry_point,
+            user_sp,
+            KERNEL_SPACE.exclusive_access().token(),
+            kernel_stack_top,
+            trap_handler as usize,
+        );
+        task_control_block
     }
 }
 

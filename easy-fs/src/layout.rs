@@ -6,7 +6,11 @@ use core::fmt::{Debug, Formatter, Result};
 /// Magic number for sanity check
 const EFS_MAGIC: u32 = 0x3b800001;
 /// The max number of direct inodes
-const INODE_DIRECT_COUNT: usize = 28;
+///
+/// Kept at 27 so that `DiskInode` stays 128 bytes after `nlink` was added, which
+/// keeps 4 inodes per block. With 28 direct blocks the struct would grow to 132
+/// bytes and only 3 inodes would fit, wasting a quarter of every inode block.
+const INODE_DIRECT_COUNT: usize = 27;
 /// The max length of inode name
 const NAME_LENGTH_LIMIT: usize = 27;
 /// The max number of indirect1 inodes
@@ -86,6 +90,10 @@ pub struct DiskInode {
     pub indirect1: u32,
     pub indirect2: u32,
     type_: DiskInodeType,
+    /// Number of directory entries referring to this inode. It starts at 1 when
+    /// the inode is created and is decremented by each `unlink`; the inode and
+    /// its data blocks are released once it drops to 0.
+    pub nlink: u32,
 }
 
 impl DiskInode {
@@ -97,15 +105,24 @@ impl DiskInode {
         self.indirect1 = 0;
         self.indirect2 = 0;
         self.type_ = type_;
+        self.nlink = 1;
     }
     /// Whether this inode is a directory
     pub fn is_dir(&self) -> bool {
         self.type_ == DiskInodeType::Directory
     }
     /// Whether this inode is a file
-    #[allow(unused)]
     pub fn is_file(&self) -> bool {
         self.type_ == DiskInodeType::File
+    }
+    /// Add one more hard link pointing at this inode.
+    pub fn increase_nlink(&mut self) {
+        self.nlink += 1;
+    }
+    /// Drop one hard link, returning how many remain.
+    pub fn decrease_nlink(&mut self) -> u32 {
+        self.nlink -= 1;
+        self.nlink
     }
     /// Return block number correspond to size.
     pub fn data_blocks(&self) -> u32 {

@@ -23,3 +23,12 @@ pub const CLOCK_FREQ: usize = 12500000;
 pub const MEMORY_END: usize = 0x88000000;
 /// The base address of control registers in Virtio_Block device
 pub const MMIO: &[(usize, usize)] = &[(0x10001000, 0x1000)];
+
+/// the max syscall id counted per task, larger than any id the kernel supports
+pub const MAX_SYSCALL_NUM: usize = 512;
+/// the minimum priority a task may set, smaller values are rejected
+pub const MIN_PRIORITY: isize = 2;
+/// the default priority of a newly created task
+pub const DEFAULT_PRIORITY: usize = 16;
+/// the total stride of the stride scheduling algorithm
+pub const BIG_STRIDE: usize = 1 << 16;
