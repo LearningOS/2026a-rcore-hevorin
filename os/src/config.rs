@@ -19,5 +19,13 @@ pub const TRAMPOLINE: usize = usize::MAX - PAGE_SIZE + 1;
 pub const TRAP_CONTEXT_BASE: usize = TRAMPOLINE - PAGE_SIZE;
 /// clock frequency
 pub const CLOCK_FREQ: usize = 12500000;
+/// the max syscall id counted per task, larger than any id the kernel supports
+pub const MAX_SYSCALL_NUM: usize = 512;
+/// the minimum priority a task may set, smaller values are rejected
+pub const MIN_PRIORITY: isize = 2;
+/// the default priority of a newly created task
+pub const DEFAULT_PRIORITY: usize = 16;
+/// the total stride of the stride scheduling algorithm
+pub const BIG_STRIDE: usize = 1 << 16;
 /// the physical memory end
 pub const MEMORY_END: usize = 0x88000000;
