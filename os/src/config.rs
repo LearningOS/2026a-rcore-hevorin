@@ -20,3 +20,12 @@ pub const TRAMPOLINE: usize = usize::MAX - PAGE_SIZE + 1;
 pub const TRAP_CONTEXT_BASE: usize = TRAMPOLINE - PAGE_SIZE;
 /// qemu board info
 pub use crate::board::{CLOCK_FREQ, MMIO};
+
+/// the minimum priority a task may set, smaller values are rejected
+pub const MIN_PRIORITY: isize = 2;
+/// the default priority of a newly created task
+pub const DEFAULT_PRIORITY: usize = 16;
+/// the total stride of the stride scheduling algorithm
+pub const BIG_STRIDE: usize = 1 << 16;
+/// the value returned when a deadlock is detected (*not* a negated 0xdead)
+pub const DEADLOCK_ERROR: isize = -0xdead;

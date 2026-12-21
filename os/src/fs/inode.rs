@@ -1,4 +1,4 @@
-use super::File;
+use super::{File, Stat, StatMode};
 use crate::drivers::BLOCK_DEVICE;
 use crate::mm::UserBuffer;
 use crate::sync::UPSafeCell;
@@ -50,6 +50,7 @@ impl OSInode {
 }
 
 lazy_static! {
+    /// The root directory of the filesystem, the starting point of every lookup.
     pub static ref ROOT_INODE: Arc<Inode> = {
         let efs = EasyFileSystem::open(BLOCK_DEVICE.clone());
         Arc::new(EasyFileSystem::root_inode(&efs))
@@ -124,6 +125,20 @@ impl File for OSInode {
     /// file readable?
     fn readable(&self) -> bool {
         self.readable
+    }
+    /// fill `stat` with the metadata of this inode
+    fn stat(&self, stat: &mut Stat) -> isize {
+        let inner = self.inner.exclusive_access();
+        // this filesystem has no device number concept
+        stat.dev = 0;
+        stat.ino = inner.inode.inode_id() as u64;
+        stat.mode = if inner.inode.is_dir() {
+            StatMode::DIR
+        } else {
+            StatMode::FILE
+        };
+        stat.nlink = inner.inode.nlink();
+        0
     }
     /// file writable?
     fn writable(&self) -> bool {

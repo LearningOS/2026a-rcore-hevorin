@@ -16,6 +16,11 @@ pub trait File: Send + Sync {
     fn read(&self, buf: UserBuffer) -> usize;
     /// write to the file from buf, return the number of bytes written
     fn write(&self, buf: UserBuffer) -> usize;
+    /// fill `stat` with the metadata of this file, return 0 on success
+    fn stat(&self, stat: &mut Stat) -> isize {
+        let _ = stat;
+        -1
+    }
 }
 
 /// The stat of a inode
@@ -47,6 +52,6 @@ bitflags! {
     }
 }
 
-pub use inode::{list_apps, open_file, OSInode, OpenFlags};
+pub use inode::{list_apps, open_file, OSInode, OpenFlags, ROOT_INODE};
 pub use pipe::{make_pipe, Pipe};
 pub use stdio::{Stdin, Stdout};

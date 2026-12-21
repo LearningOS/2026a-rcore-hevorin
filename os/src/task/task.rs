@@ -2,6 +2,7 @@
 
 use super::id::TaskUserRes;
 use super::{kstack_alloc, KernelStack, ProcessControlBlock, TaskContext};
+use crate::config::DEFAULT_PRIORITY;
 use crate::trap::TrapContext;
 use crate::{mm::PhysPageNum, sync::UPSafeCell};
 use alloc::sync::{Arc, Weak};
@@ -28,6 +29,32 @@ impl TaskControlBlock {
         let inner = process.inner_exclusive_access();
         inner.memory_set.token()
     }
+
+    /// Set the priority of this task; `None` when `prio` is out of range.
+    pub fn set_priority(&self, prio: isize) -> Option<usize> {
+        if prio < crate::config::MIN_PRIORITY {
+            return None;
+        }
+        let mut inner = self.inner_exclusive_access();
+        inner.priority = prio as usize;
+        Some(prio as usize)
+    }
+
+    /// Current priority of this task.
+    pub fn get_priority(&self) -> usize {
+        self.inner_exclusive_access().priority
+    }
+
+    /// Current stride value of this task.
+    pub fn get_stride(&self) -> usize {
+        self.inner_exclusive_access().stride
+    }
+
+    /// Advance the stride of this task after it consumed one time slice.
+    pub fn add_stride(&self) {
+        let pass = crate::config::BIG_STRIDE / self.get_priority();
+        self.inner_exclusive_access().stride += pass;
+    }
 }
 
 pub struct TaskControlBlockInner {
@@ -41,6 +68,13 @@ pub struct TaskControlBlockInner {
     pub task_status: TaskStatus,
     /// It is set when active exit or execution error occurs
     pub exit_code: Option<i32>,
+
+    /// Priority of the task, used by the stride scheduler.
+    pub priority: usize,
+
+    /// Stride accumulated so far: the smaller it is, the more the task
+    /// deserves the CPU. A tick adds `BIG_STRIDE / priority` to it.
+    pub stride: usize,
 }
 
 impl TaskControlBlockInner {
@@ -75,6 +109,8 @@ impl TaskControlBlock {
                     task_cx: TaskContext::goto_trap_return(kstack_top),
                     task_status: TaskStatus::Ready,
                     exit_code: None,
+                    priority: DEFAULT_PRIORITY,
+                    stride: 0,
                 })
             },
         }
